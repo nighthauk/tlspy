@@ -1,0 +1,8 @@
+Hostname,TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3,Notes
+storage.example.com,✅,✅,✅,✅,
+www.example.com,❌,❌,✅,✅,
+api.example.com,❌,❌,✅,✅,
+unreachable.example.com,❌,❌,❌,❌,Cannot connect...
+shop.example.com,❌,❌,✅,✅,
+checkout.example.com,❌,✅,✅,✅,
+login.example.net,❌,✅,✅,✅,

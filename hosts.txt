@@ -1,0 +1,6 @@
+www.example.com
+api.example.com
+shop.example.com
+checkout.example.com
+login.example.net
+legacy.example.org
