@@ -1,6 +1,7 @@
+example.com
 www.example.com
-api.example.com
-shop.example.com
-checkout.example.com
-login.example.net
-legacy.example.org
+example.net
+www.example.net
+example.org
+www.example.org
+nosuchhost.invalid
