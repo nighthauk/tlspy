@@ -287,7 +287,3 @@ Offline unit tests cover the DER parser, ClientHello builder, ServerHello/HRR pa
 - TLS version support is probed with raw ClientHello records offering a broad cipher list, so legacy servers are detected regardless of the local TLS library. (Earlier versions used IO::Socket::SSL with `DEFAULT@SECLEVEL=0`, which fails on macOS system Perl: it is linked to LibreSSL, which rejects that cipher string and cannot do TLS 1.3 selection or ML-KEM)
 - `SIGPIPE` is ignored to prevent the script from dying on broken connections
 - Timeouts are set to prevent hanging on unresponsive hosts
-
-## Note
-
-This repository also includes `parse_tls.py`, a Python script that uses the `cert` CLI tool I am a contributor of to perform similar TLS checks with concurrent processing. It has no relationship to this perl script.
