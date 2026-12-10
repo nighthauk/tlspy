@@ -194,6 +194,8 @@ www.example.org,✅,✅,✅,✅,X25519MLKEM768,50,C,"Post-quantum traffic, class
 nosuchhost.invalid,❌,❌,❌,❌,,n/a,N/A,Unreachable,Cannot connect to nosuchhost.invalid:443 - connection failed
 ```
 
+`results_pqc.csv` in this repository is an **illustrative sample** of this format (not a live scan): the hosts are real `example.*` names, but the rows were made up to show a range of outcomes (grades A through F, TLS 1.0/1.1 still enabled, no TLS 1.3, classical key exchange, an unreachable host). Every score, grade and verdict in it was produced by tlspy's scoring code from the scenario described. Real scans of the `example.*` hosts all score alike.
+
 ### PQC JSON Output (`--json example.com`, abbreviated)
 
 The full report also includes every check, the certificate chain (with fingerprints and per-cert key/signature

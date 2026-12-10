@@ -1,0 +1,8 @@
+Hostname,TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3,KeyExchange,Score,Grade,Verdict,Notes
+example.com,❌,❌,✅,✅,X25519MLKEM768,66,B,"Post-quantum traffic, classical certificates",
+www.example.com,❌,❌,✅,✅,X25519MLKEM768,96,A,"Post-quantum traffic, classical certificates",
+example.net,❌,❌,✅,✅,X25519,45,D,"Classical traffic, classical certificates",
+www.example.net,✅,✅,✅,✅,X25519MLKEM768,86,A-,"Post-quantum traffic, classical certificates",
+example.org,✅,✅,✅,❌,n/a,22,F,"Classical traffic, classical certificates",
+www.example.org,❌,❌,✅,✅,X25519MLKEM768,60,C,"Post-quantum traffic, classical certificates",
+nosuchhost.invalid,❌,❌,❌,❌,,n/a,N/A,Unreachable,Cannot connect to nosuchhost.invalid:443 - connection failed
