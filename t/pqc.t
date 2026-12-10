@@ -240,4 +240,12 @@ is($scan->{pqc}{grade}, 'N/A', 'failed PQ probe on a TLS 1.3 host is N/A');
 is($scan->{pqc}{verdict}, 'PQ probe failed', 'verdict says the probe failed');
 ok(!defined $scan->{pqc}{overallScore}, 'no score is invented');
 
+# ---- CLI option handling -----------------------------------------------------
+for my $flags (['--detail', '--csv'], ['--detail', '--json']) {
+    my $ok = eval { main::main(@$flags, '127.0.0.1'); 1 };
+    like($@, qr/--detail .* cannot be combined/, "@$flags is rejected before any scanning");
+}
+eval { main::main('--csv', '--json', '127.0.0.1') };
+like($@, qr/either --csv or --json/, '--csv with --json is rejected');
+
 done_testing;

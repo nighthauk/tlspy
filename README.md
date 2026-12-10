@@ -28,6 +28,7 @@ A Perl-based script to test which TLS versions are supported by remote hosts. TL
 | Export TLS versions to CSV | `./tlspy.pl --file hosts.txt --csv > results.csv` |
 | Check PQC readiness of one host (score + detailed report) | `./tlspy.pl --pqc example.com` |
 | Check PQC readiness of many hosts (one scored row each) | `./tlspy.pl --pqc --file hosts.txt` |
+| Check PQC readiness of many hosts with a full report for each | `./tlspy.pl --detail --file hosts.txt` |
 | Export PQC scores to CSV | `./tlspy.pl --pqc --csv --file hosts.txt > pqc.csv` |
 | Get the full PQC report as JSON (one host) | `./tlspy.pl --json example.com` |
 | Get PQC JSON for many hosts (array) | `./tlspy.pl --json --file hosts.txt > pqc.json` |
@@ -66,6 +67,7 @@ Export results to CSV format:
 | `--file <path>` | Path to a file containing hostnames (one per line) |
 | `--csv` | Output results in CSV format instead of formatted table |
 | `--pqc` | Add the post-quantum readiness scan (key exchange, certificate chain, score/grade). A single host also prints a detailed report |
+| `--detail` | Print the full text report for every host after the table (implies `--pqc`). A single host always gets it. Cannot be combined with `--csv` or `--json` |
 | `--json` | Emit the full PQC report as JSON (implies `--pqc`; an array when `--file` is used). Cannot be combined with `--csv` |
 
 ## Input File Format
@@ -250,6 +252,7 @@ details), all recommendations and more raw probe data.
 ```bash
 ./tlspy.pl --pqc example.com            # table row + detailed report
 ./tlspy.pl --pqc --file hosts.txt       # one scored row per host
+./tlspy.pl --detail --file hosts.txt    # scored rows, then a full report per host
 ./tlspy.pl --pqc --csv --file hosts.txt > pqc.csv
 ./tlspy.pl --json example.com           # full structured report
 ```

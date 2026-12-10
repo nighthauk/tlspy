@@ -847,10 +847,11 @@ sub kex_text { my $p = shift->{pqc}; return '' unless $p && $p->{raw}; return $p
 
 sub main {
     local @ARGV = @_;
-    my ($csv, $file, $pqc, $json) = (0, '', 0, 0);
-    GetOptions('csv' => \$csv, 'file=s' => \$file, 'pqc' => \$pqc, 'json' => \$json) or return 2;
-    $pqc = 1 if $json;
+    my ($csv, $file, $pqc, $json, $detail) = (0, '', 0, 0, 0);
+    GetOptions('csv' => \$csv, 'file=s' => \$file, 'pqc' => \$pqc, 'json' => \$json, 'detail' => \$detail) or return 2;
+    $pqc = 1 if $json || $detail;
     die "Use either --csv or --json, not both\n" if $csv && $json;
+    die "--detail prints text reports and cannot be combined with --csv or --json\n" if $detail && ($csv || $json);
 
     my @hosts;
     if ($file) {
@@ -861,7 +862,7 @@ sub main {
         }
         close $fh;
     } else {
-        my $hostname = shift @ARGV or die "Usage: $0 [--pqc] [--csv|--json] [--file <file>] <hostname>\n";
+        my $hostname = shift @ARGV or die "Usage: $0 [--pqc] [--detail] [--csv|--json] [--file <file>] <hostname>\n";
         @hosts = ($hostname);
     }
 
@@ -903,7 +904,10 @@ sub main {
             printf '%-*s | ' x $#cols . '%-*s' . "\n",
                 map { ($cols[$_][1] + ($c->[$_] =~ /^(?:✅|❌)$/ ? 1 : 0), $c->[$_]) } 0 .. $#cols;
         }
-        print_detail($host_results[0]) if $pqc && @host_results == 1 && $host_results[0]{pqc};
+        # A single host always gets the full report; --detail extends that to every host in a batch.
+        if ($pqc && ($detail || @host_results == 1)) {
+            print_detail($_) for grep { $_->{pqc} } @host_results;
+        }
     }
     return 0;
 }
