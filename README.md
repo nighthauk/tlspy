@@ -88,6 +88,8 @@ nosuchhost.invalid
 
 ### Formatted Table Output
 
+<img width="2518" height="538" alt="tlspy version scan" src="https://github.com/user-attachments/assets/d138d8e5-818d-4b42-b1c3-fec6b055441f" />
+
 ```
 Hostname                       | TLSv1.0    | TLSv1.1    | TLSv1.2    | TLSv1.3    | Notes
 -------------------------------+------------+------------+------------+------------+-------------------------------------------------------------
@@ -115,6 +117,8 @@ nosuchhost.invalid,❌,❌,❌,❌,Cannot connect to nosuchhost.invalid:443 - co
 
 ### PQC Table Output (`--pqc --file hosts.txt`)
 
+<img width="3984" height="538" alt="tlspy PQC scan" src="https://github.com/user-attachments/assets/a1939482-0c15-4c27-9613-60a41501c4ac" />
+
 ```
 Hostname                       | TLSv1.0    | TLSv1.1    | TLSv1.2    | TLSv1.3    | KeyExchange          | Score | Grade | Verdict                                       | Notes
 -------------------------------+------------+------------+------------+------------+----------------------+-------+-------+-----------------------------------------------+-------------------------------------------------------------
@@ -130,6 +134,8 @@ nosuchhost.invalid             | ❌         | ❌         | ❌         | ❌  
 Hosts that cannot be reached (or never answer TLS) show `N/A` for score and grade with the reason in Notes.
 
 ### PQC Detailed Report (`--pqc example.com`)
+
+<img width="2804" height="1558" alt="tlspy PQC detailed report" src="https://github.com/user-attachments/assets/c9be4895-ba3a-4966-99b5-3f1b8a124ff4" />
 
 A single host also prints this after the table row (from a real run; scores and days remaining will differ over time):
 
@@ -172,6 +178,8 @@ Recommendations
 ```
 
 ### PQC CSV Output (`--pqc --csv`)
+
+<img width="1952" height="498" alt="tlspy PQC CSV output" src="https://github.com/user-attachments/assets/a7245687-7846-4e33-8021-026f9397c517" />
 
 ```csv
 Hostname,TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3,KeyExchange,Score,Grade,Verdict,Notes
