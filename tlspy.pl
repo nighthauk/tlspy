@@ -482,9 +482,9 @@ sub fetch_chain {
     };
     my %args = (PeerHost => $host, PeerPort => $PORT, SSL_hostname => $sni, Timeout => 10);
     my $verify = 1;
-    # With an SNI override the name is checked below; IO::Socket::SSL's own check would abort the connection
-    # on a mismatch and we would lose the CA trust check as well.
-    $args{SSL_verifycn_scheme} = 'none' if $sni ne $host;
+    # Never let IO::Socket::SSL check the name: on a mismatch it aborts the connection, we fall back to an
+    # unverified one and lose the CA trust result. Names are checked below, only when an SNI override is in use.
+    $args{SSL_verifycn_scheme} = 'none';
     my $sock = eval { IO::Socket::SSL->new(%args, SSL_verify_mode => SSL_VERIFY_PEER, SSL_verify_callback => $cb) };
     if (!$sock) {                                # e.g. no CA bundle available
         $verify = 0;

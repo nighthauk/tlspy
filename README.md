@@ -329,7 +329,7 @@ If a middlebox rejects the large PQ ClientHello, tlspy retries classically and n
 
 Example (`./tlspy.pl --pqc example.com`): 50/100, grade C, "Post-quantum traffic, classical certificates".
 
-**Chain trust depends on your local CA bundle.** tlspy verifies the chain with the CA store Perl finds (on macOS, `/etc/ssl/cert.pem`). If that bundle is old and lacks a recent root, a perfectly valid chain is reported as "Untrusted: unable to get local issuer certificate" and loses its certificate points. If you see that for a host that browsers trust, update your CA bundle (for example install `Mozilla::CA`) and re-run.
+**Chain trust depends on your local CA bundle.** tlspy verifies the chain with the CA store Perl finds (on macOS, `/etc/ssl/cert.pem`). If that bundle is old and lacks a recent root, a perfectly valid chain is reported as "Untrusted: unable to get local issuer certificate" and loses its certificate points. If you see that for a host that browsers trust, update your CA bundle (for example install `Mozilla::CA`) and re-run. A certificate whose name does not match the host you scanned is still trust-checked normally; names are only checked when you use `--sni`.
 
 ## Tests
 

@@ -9,6 +9,8 @@ use Time::Local qw(timegm);
 use IO::Socket::INET;
 use POSIX ();
 use JSON::PP ();
+use IO::Socket::SSL;
+use Net::SSLeay;
 
 my $root = dirname(dirname(__FILE__));
 require "$root/tlspy.pl";                     # modulino: main() is skipped when required
@@ -288,6 +290,53 @@ is_deeply([main::parse_host_line(',b.test')],                [],                
     open my $fh, '<', $tmp or die "capture: $!";
     local $/; my $wire = <$fh>; close $fh; unlink $tmp;
     like($wire, qr/chain\.example\.test/, 'chain fetch sends the override as SNI');
+}
+
+# Real TLS server with a throwaway self-signed cert (CN=wrong.example.test), generated here so no key is committed.
+# Regression: a certificate that does not match the scanned name must not hide the CA trust result.
+{
+    my ($crt, $key) = ("$root/t/.srv.$$.crt", "$root/t/.srv.$$.key");
+    Net::SSLeay::initialize();
+    my $pk = Net::SSLeay::EVP_PKEY_new();
+    Net::SSLeay::EVP_PKEY_assign_RSA($pk, Net::SSLeay::RSA_generate_key(2048, 65537));
+    my $x = Net::SSLeay::X509_new();
+    Net::SSLeay::X509_set_version($x, 2);
+    Net::SSLeay::ASN1_INTEGER_set(Net::SSLeay::X509_get_serialNumber($x), 1);
+    Net::SSLeay::X509_gmtime_adj(Net::SSLeay::X509_get_notBefore($x), 0);
+    Net::SSLeay::X509_gmtime_adj(Net::SSLeay::X509_get_notAfter($x), 86400 * 30);
+    Net::SSLeay::X509_set_pubkey($x, $pk);
+    my $name = Net::SSLeay::X509_get_subject_name($x);
+    Net::SSLeay::X509_NAME_add_entry_by_txt($name, 'CN', 0x1001, 'wrong.example.test', -1, 0);
+    Net::SSLeay::X509_set_issuer_name($x, $name);
+    Net::SSLeay::X509_sign($x, $pk, Net::SSLeay::EVP_sha256());
+    for ([$crt, Net::SSLeay::PEM_get_string_X509($x)], [$key, Net::SSLeay::PEM_get_string_PrivateKey($pk)]) {
+        open my $o, '>', $_->[0] or die "$_->[0]: $!"; print $o $_->[1]; close $o;
+    }
+    my $srv = IO::Socket::SSL->new(Listen => 10, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1,
+        SSL_server => 1, SSL_cert_file => $crt, SSL_key_file => $key) or die "tls server: $SSL_ERROR";
+    my $pid = fork // die;
+    if (!$pid) { while (my $c = $srv->accept) { close $c } POSIX::_exit(0) }
+    push @kids, $pid;
+    $main::PORT = $srv->sockport;
+
+    # Trust the generated cert as a CA, so only the name is wrong. (IO::Socket::SSL runs its own name check only
+    # when the chain validated, which is exactly the case that used to abort the connection.)
+    IO::Socket::SSL::set_client_defaults(SSL_ca_file => $crt);
+
+    my $f = main::fetch_chain('localhost');                       # trusted, but CN does not match 'localhost'
+    is(scalar @{ $f->{certs} }, 1, 'name mismatch: the chain is still retrieved');
+    is($f->{verified}, 1, 'name mismatch: trust is still evaluated and reported (not "no CA bundle")');
+    ok(!defined $f->{trust_error}, 'name mismatch: no trust error for a trusted chain');
+    ok(!defined $f->{name_ok}, 'no SNI override: the name is not checked');
+
+    $f = main::fetch_chain('localhost', 'wrong.example.test');
+    is($f->{name_ok}, 1, 'SNI override matching the certificate: name check passes');
+    is($f->{verified}, 1, 'SNI override: trust reported');
+    $f = main::fetch_chain('localhost', 'other.example.test');
+    is($f->{name_ok}, 0, 'SNI override not covered by the certificate: name check fails');
+    is($f->{verified}, 1, 'SNI override mismatch still reports trust');
+    IO::Socket::SSL::set_client_defaults(SSL_ca_file => undef);
+    unlink $crt, $key;
 }
 
 # Hostname check feeds the score: mismatch fails the check and costs the certificate points
