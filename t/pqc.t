@@ -8,6 +8,7 @@ use MIME::Base64 qw(decode_base64);
 use Time::Local qw(timegm);
 use IO::Socket::INET;
 use POSIX ();
+use JSON::PP ();
 
 my $root = dirname(dirname(__FILE__));
 require "$root/tlspy.pl";                     # modulino: main() is skipped when required
@@ -190,6 +191,7 @@ is(main::grade_for($_->[0]), $_->[1], "grade_for($_->[0]) = $_->[1]") for ([100,
 # ---- Network code against a scripted local server --------------------------
 # Child accepts connections in order; reply N is sent to connection N ('' = just close).
 my @kids;
+our $CAPTURE;                                   # when set before fork, the child appends each received hello to this file
 sub fake_server {
     my @replies = @_;
     my $l = IO::Socket::INET->new(Listen => 10, LocalAddr => '127.0.0.1', LocalPort => 0, ReuseAddr => 1) or die "listen: $!";
@@ -198,6 +200,7 @@ sub fake_server {
         while (my $c = $l->accept) {
             my $reply = @replies ? shift @replies : '';
             sysread($c, my $buf, 65536);
+            if (defined $CAPTURE && open my $cap, '>>', $CAPTURE) { print $cap $buf; close $cap }
             syswrite($c, $reply) if length $reply;
             close $c;
         }
@@ -247,5 +250,100 @@ for my $flags (['--detail', '--csv'], ['--detail', '--json']) {
 }
 eval { main::main('--csv', '--json', '127.0.0.1') };
 like($@, qr/either --csv or --json/, '--csv with --json is rejected');
+
+# ---- SNI override ----------------------------------------------------------------
+is_deeply([main::parse_host_line('a.test')],                 ['a.test'],            'host line: plain host');
+is_deeply([main::parse_host_line('  a.test ')],              ['  a.test '],         'host line: no comma is returned untouched (as before)');
+is_deeply([main::parse_host_line('a.test,b.test')],          ['a.test', 'b.test'],  'host line: host,sni');
+is_deeply([main::parse_host_line(' a.test , b.test ')],      ['a.test', 'b.test'],  'host line: whitespace around fields trimmed');
+is_deeply([main::parse_host_line('a.test,')],                ['a.test', undef],     'host line: empty sni means none');
+is_deeply([main::parse_host_line(',b.test')],                [],                    'host line: missing host is skipped');
+
+# What actually goes on the wire: connect to 127.0.0.1, name in SNI is the override.
+{
+    my $tmp = "$root/t/.capture.$$";
+    unlink $tmp;
+    local $CAPTURE = $tmp;
+    $main::PORT = fake_server(($sh13) x 10);
+    main::probe_version('127.0.0.1', 'TLSv1_3', 'sni13.example.test');
+    main::probe_version('127.0.0.1', 'TLSv1_2', 'sni12.example.test');
+    main::probe_pq('127.0.0.1', 'snipq.example.test');
+    main::probe_rsa_kex('127.0.0.1', 'snirsa.example.test');
+    main::probe_version('127.0.0.1', 'TLSv1_3');                      # no override: IP literals never get SNI
+    open my $fh, '<', $tmp or die "capture: $!";
+    local $/; my $wire = <$fh>; close $fh; unlink $tmp;
+    for my $n (qw(sni13 sni12 snipq snirsa)) { like($wire, qr/\Q$n\E\.example\.test/, "$n probe sends the override as SNI") }
+    my $before_default = () = $wire =~ /\x16\x03\x01/g;
+    is($before_default, 5, 'five ClientHellos captured');
+}
+
+# The certificate fetch goes through IO::Socket::SSL: the ClientHello it sends must carry the override too.
+{
+    my $tmp = "$root/t/.capture.chain.$$";
+    unlink $tmp;
+    local $CAPTURE = $tmp;
+    $main::PORT = fake_server('', '', '', '');                       # handshake never completes; we only inspect the hello
+    my $f = main::fetch_chain('127.0.0.1', 'chain.example.test');
+    ok(!@{ $f->{certs} }, 'fetch_chain: no certs from a server that never answers');
+    open my $fh, '<', $tmp or die "capture: $!";
+    local $/; my $wire = <$fh>; close $fh; unlink $tmp;
+    like($wire, qr/chain\.example\.test/, 'chain fetch sends the override as SNI');
+}
+
+# Hostname check feeds the score: mismatch fails the check and costs the certificate points
+my $named = sub { +{ verified => 1, chain => [ cert(role => 'leaf'), cert(role => 'intermediate') ], @_ } };
+my $ok_rep   = main::score_host('h', {%pq}, $named->(name => 'a.test', name_ok => 1), $NOW);
+my $bad_rep  = main::score_host('h', {%pq}, $named->(name => 'a.test', name_ok => 0), $NOW);
+my $none_rep = main::score_host('h', {%pq}, $named->(), $NOW);
+ok(!(grep { $_->{label} eq 'Hostname match' } @{ $none_rep->{certificates}{checks} }), 'no name check without an SNI override');
+is((grep { $_->{label} eq 'Hostname match' } @{ $ok_rep->{certificates}{checks} })[0]{status}, 'pass', 'matching name passes');
+is($ok_rep->{certificates}{score}, $none_rep->{certificates}{score}, 'matching name does not change the score');
+is((grep { $_->{label} eq 'Hostname match' } @{ $bad_rep->{certificates}{checks} })[0]{status}, 'fail', 'mismatch fails the check');
+is($bad_rep->{certificates}{score}, 0, 'mismatch zeroes certificate points');
+ok((grep { $_->{title} eq 'Serve a certificate valid for a.test' } @{ $bad_rep->{recommendations} }), 'mismatch recommendation names the SNI');
+ok(!(grep { $_->{title} eq 'Fix certificate chain problems' } @{ $bad_rep->{recommendations} }), 'name-only problem is not reported as a chain problem');
+
+# End to end through main(): output only changes when an override is in effect
+sub run_main {
+    my (@args) = @_;
+    my $out = '';
+    open my $fh, '>', \$out or die;
+    my $old = select $fh;
+    my $rc = eval { main::main(@args) };
+    select $old;
+    die $@ if $@;
+    return $out;
+}
+my @scan = ('', $sh13, $alert, $alert, $alert);                        # connectivity, 1.3, 1.2, 1.1, 1.0
+$main::PORT = fake_server(@scan);
+my $plain = run_main('127.0.0.1');
+unlike($plain, qr/\| SNI/, 'no SNI column without an override');
+
+$main::PORT = fake_server(@scan);
+my $tbl = run_main('--sni', 'sni.example.test', '127.0.0.1');
+like($tbl, qr/^Hostname\s+\| SNI\s+\| TLSv1\.0/m, 'SNI column appears in the table');
+like($tbl, qr/^127\.0\.0\.1\s+\| sni\.example\.test\s+\|/m, 'row shows the SNI used');
+
+$main::PORT = fake_server(@scan);
+my $csv = run_main('--sni', 'sni.example.test', '--csv', '127.0.0.1');
+like($csv, qr/^Hostname,SNI,TLSv1\.0,/m, 'SNI column appears in CSV');
+like($csv, qr/^127\.0\.0\.1,sni\.example\.test,/m, 'CSV row shows the SNI used');
+
+# per-line SNI beats --sni; a line without one falls back to --sni
+my $list = "$root/t/.hosts.$$";
+open my $lf, '>', $list or die; print $lf "127.0.0.1,line.example.test\n127.0.0.1\n"; close $lf;
+$main::PORT = fake_server(@scan, @scan);
+my $mixed = run_main('--sni', 'opt.example.test', '--file', $list);
+unlink $list;
+like($mixed, qr/^127\.0\.0\.1\s+\| line\.example\.test\s+\|/m, 'per-line SNI used');
+like($mixed, qr/^127\.0\.0\.1\s+\| opt\.example\.test\s+\|/m,  '--sni used for lines without one');
+
+# JSON: "sni" only when it differs
+$main::PORT = fake_server(@scan, $sh13);
+my $js = JSON::PP::decode_json(run_main('--json', '--sni', 'sni.example.test', '127.0.0.1'));
+is($js->{sni}, 'sni.example.test', 'JSON carries the SNI');
+$main::PORT = fake_server(@scan, $sh13);
+$js = JSON::PP::decode_json(run_main('--json', '127.0.0.1'));
+ok(!exists $js->{sni}, 'JSON has no sni key without an override');
 
 done_testing;

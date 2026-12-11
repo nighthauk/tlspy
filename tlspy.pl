@@ -252,18 +252,20 @@ sub exchange {
 # --------------------------------------------------------------------------
 
 # Does the server accept the given protocol version? Returns (bool, response).
+# Every probe connects to $host and sends $sni (default: $host) as the server name.
 sub probe_version {
-    my ($host, $ver) = @_;
+    my ($host, $ver, $sni) = @_;
+    $sni //= $host;
     my $r;
     if ($ver eq 'TLSv1_3') {
         $r = exchange($host, $PORT, build_client_hello(
-            host => $host, tls13 => 1, ciphers => [@TLS13_SUITES],
+            host => $sni, tls13 => 1, ciphers => [@TLS13_SUITES],
             groups => [G_X25519, G_SECP256R1, G_SECP384R1], shares => [G_X25519],
             versions => [0x0304]));
         return ((($r->{kind} eq 'serverhello' && $r->{version} == 0x0304) ? 1 : 0), $r);
     }
     $r = exchange($host, $PORT, build_client_hello(
-        host => $host, version => $VERSION_WIRE{$ver}, ciphers => [@LEGACY_SUITES],
+        host => $sni, version => $VERSION_WIRE{$ver}, ciphers => [@LEGACY_SUITES],
         groups => [G_X25519, G_SECP256R1, G_SECP384R1, G_SECP521R1]));
     return ((($r->{kind} eq 'serverhello' && $r->{version} == $VERSION_WIRE{$ver}) ? 1 : 0), $r);
 }
@@ -271,13 +273,14 @@ sub probe_version {
 # TLS 1.3 handshake offering a real X25519MLKEM768 share (plus X25519 fallback).
 # Returns { tls_version, cipher, group, hrr, pq_hello_failed, error }.
 sub probe_pq {
-    my ($host) = @_;
+    my ($host, $sni) = @_;
+    $sni //= $host;
     my @groups = (G_X25519_MLKEM768, G_SECP256R1_MLKEM768, G_SECP384R1_MLKEM1024, G_X25519,
                   G_SECP256R1, G_SECP384R1, G_SECP521R1, G_MLKEM512, G_MLKEM768, G_MLKEM1024,
                   G_X25519_KYBER_DRAFT);
     my $hello = sub {
         my (%o) = @_;
-        return build_client_hello(host => $host, tls13 => 1, versions => [0x0304, 0x0303],
+        return build_client_hello(host => $sni, tls13 => 1, versions => [0x0304, 0x0303],
             ciphers => [@TLS13_SUITES, @ECDHE_SUITES], groups => \@groups, %o);
     };
     my %out;
@@ -295,7 +298,7 @@ sub probe_pq {
 
     # Not PQ yet? See whether the legacy Kyber draft is accepted.
     if (defined $out{group} && !$NIST_PQ_GROUP{ $out{group} }) {
-        my $k = exchange($host, $PORT, build_client_hello(host => $host, tls13 => 1,
+        my $k = exchange($host, $PORT, build_client_hello(host => $sni, tls13 => 1,
             versions => [0x0304], ciphers => [@TLS13_SUITES],
             groups => [G_X25519_KYBER_DRAFT, G_X25519], shares => [G_X25519_KYBER_DRAFT]));
         $out{group} = G_X25519_KYBER_DRAFT
@@ -306,8 +309,9 @@ sub probe_pq {
 
 # Does the server accept static-RSA (non-forward-secret) key exchange?
 sub probe_rsa_kex {
-    my ($host) = @_;
-    my $r = exchange($host, $PORT, build_client_hello(host => $host, version => 0x0303,
+    my ($host, $sni) = @_;
+    $sni //= $host;
+    my $r = exchange($host, $PORT, build_client_hello(host => $sni, version => 0x0303,
         ciphers => [@STATIC_RSA], groups => [G_X25519, G_SECP256R1, G_SECP384R1]));
     return ($r->{kind} eq 'serverhello' && $r->{version} == 0x0303) ? 1 : 0;
 }
@@ -464,7 +468,8 @@ sub x509_der {
 # local trust store built (includes the root); falls back to the served chain.
 # Returns { certs => [der...], verified => 1|0|undef, trust_error => str }.
 sub fetch_chain {
-    my ($host) = @_;
+    my ($host, $sni) = @_;
+    $sni //= $host;
     my (%built, $err);
     my $cb = sub {
         my ($ok, $store, undef, undef, $cert, $depth) = @_;
@@ -475,18 +480,25 @@ sub fetch_chain {
         $built{$depth} = x509_der($cert) if $cert;
         return 1;                                # never abort: we want the chain regardless
     };
-    my %args = (PeerHost => $host, PeerPort => $PORT, SSL_hostname => $host, Timeout => 10);
+    my %args = (PeerHost => $host, PeerPort => $PORT, SSL_hostname => $sni, Timeout => 10);
     my $verify = 1;
+    # With an SNI override the name is checked below; IO::Socket::SSL's own check would abort the connection
+    # on a mismatch and we would lose the CA trust check as well.
+    $args{SSL_verifycn_scheme} = 'none' if $sni ne $host;
     my $sock = eval { IO::Socket::SSL->new(%args, SSL_verify_mode => SSL_VERIFY_PEER, SSL_verify_callback => $cb) };
     if (!$sock) {                                # e.g. no CA bundle available
         $verify = 0;
         $sock = eval { IO::Socket::SSL->new(%args, SSL_verify_mode => SSL_VERIFY_NONE) }
             or return { certs => [], error => 'TLS connect failed: ' . ($SSL_ERROR || $@ || 'unknown') };
     }
-    my @served = map { x509_der($_) } Net::SSLeay::get_peer_cert_chain($sock->_get_ssl_object);
+    my @x509   = Net::SSLeay::get_peer_cert_chain($sock->_get_ssl_object);
+    my @served = map { x509_der($_) } @x509;
+    # With an SNI override, also check the leaf is valid for that name (otherwise names are not checked).
+    my $name_ok = ($sni ne $host && @x509) ? (IO::Socket::SSL::verify_hostname_of_cert($sni, $x509[0], 'www') ? 1 : 0) : undef;
     close $sock;
     my @certs = (!$err && $verify && %built) ? map { $built{$_} } sort { $a <=> $b } keys %built : @served;
-    return { certs => \@certs, verified => ($verify ? ($err ? 0 : 1) : undef), trust_error => $err };
+    return { certs => \@certs, verified => ($verify ? ($err ? 0 : 1) : undef), trust_error => $err,
+             name => $sni, name_ok => $name_ok };
 }
 
 # Parse DER blobs into annotated chain entries (role: leaf/intermediate/root).
@@ -590,7 +602,8 @@ sub score_certs {
     my $expired = scalar grep { $_->{not_after} < $now || $_->{not_before} > $now } @nonroot;
     my $weak    = scalar grep { $_->{key_weak} || $_->{sig_weak} } @nonroot;
     my $untrusted = defined $cs->{verified} && !$cs->{verified};
-    my $bad     = $expired || $weak || $untrusted;
+    my $mismatch = defined $cs->{name_ok} && !$cs->{name_ok};   # only checked with an SNI override
+    my $bad     = $expired || $weak || $untrusted || $mismatch;
 
     my $key_pts = sub {
         my ($c) = @_;
@@ -620,6 +633,9 @@ sub score_certs {
                  : defined $cs->{verified} ? sprintf('Valid (%d certificates)', scalar @$chain)
                  : 'Not verified (no local CA bundle)' },
     );
+    push @checks, { label => 'Hostname match', status => $mismatch ? 'fail' : 'pass',
+                    value => $mismatch ? "Certificate is not valid for $cs->{name}" : "Valid for $cs->{name}" }
+        if defined $cs->{name_ok};
     push @checks, { label => 'ECDSA P-256 CA in chain', value => 'Chrome distrusts P-256 CAs on 2027-03-15', status => 'fail' } if $p256ca;
     push @checks, { label => 'Chain problems', value => join(', ', ($expired ? 'expired' : ()), ($weak ? 'weak crypto' : ())), status => 'fail' }
         if $expired || $weak;
@@ -633,7 +649,7 @@ sub score_certs {
                  : $pq_chain ? 'The certificate chain uses post-quantum signatures.'
                  : 'Public WebPKI post-quantum certificates are not available yet (browsers target Merkle Tree Certificates around 2027). Strengthen classical keys and automate short-lived certificates in the meantime.',
         checks => \@checks,
-    }, { p256ca => $p256ca ? 1 : 0, leaf_pts => $lp, days => $days, bad => $bad ? 1 : 0, pq_chain => $pq_chain ? 1 : 0 };
+    }, { p256ca => $p256ca ? 1 : 0, name_mismatch => $mismatch ? 1 : 0, name => $cs->{name}, leaf_pts => $lp, days => $days, bad => $bad ? 1 : 0, pq_chain => $pq_chain ? 1 : 0 };
 }
 
 sub recommendations {
@@ -653,8 +669,10 @@ sub recommendations {
                detail => 'TLS_RSA_WITH_* suites have no forward secrecy; recorded traffic is decryptable if the server key is ever broken.' } if $pr->{rsa_kex};
     push @r, { priority => 'now', title => 'Reissue the certificate from a chain without ECDSA P-256 CA keys',
                detail => "Chrome stops trusting P-256 CA keys on March 15, 2027; affected chains are capped at grade F after that date. Use a CA chain rooted in P-384 or RSA-3072+." } if $ci->{p256ca};
+    push @r, { priority => 'now', title => "Serve a certificate valid for $ci->{name}",
+               detail => 'The leaf certificate does not cover the requested server name, so clients using that name will fail validation.' } if $ci->{name_mismatch};
     push @r, { priority => 'now', title => 'Fix certificate chain problems',
-               detail => 'The chain is expired, untrusted, or uses weak cryptography (RSA < 2048, SHA-1/MD5).' } if $ci->{bad};
+               detail => 'The chain is expired, untrusted, or uses weak cryptography (RSA < 2048, SHA-1/MD5).' } if $ci->{bad} && !$ci->{name_mismatch};
     if (!$ci->{p256ca} && !$ci->{bad} && !$ci->{pq_chain} && defined $ci->{leaf_pts} && $ci->{leaf_pts} < 24) {
         push @r, { priority => 'next', title => 'Move server certificate key off P-256 to P-384 or RSA-3072',
                    detail => "Chrome and the NSA advisory strongly encourage migrating server leaf keys to P-384 or RSA-3072+. Keep issuance automated for Merkle Tree Certificates (Chrome targets 2027)." };
@@ -735,7 +753,8 @@ sub iso { my @t = gmtime $_[0]; return sprintf('%04d-%02d-%02dT%02d:%02d:%02dZ',
 
 # Returns { hostname, results => {TLSv1 => '✅'|'❌', ...}, notes, pqc => report|undef }.
 sub scan_host {
-    my ($hostname, $pqc) = @_;
+    my ($hostname, $pqc, $sni) = @_;
+    $sni = $hostname unless defined $sni && length $sni;
     my (%results, $notes);
     $notes = '';
 
@@ -752,7 +771,7 @@ sub scan_host {
         chomp $err;
         $notes = "Cannot connect to $hostname:$PORT - $err";
         $results{$_} = '❌' for @VERSIONS;
-        return { hostname => $hostname, results => \%results, notes => $notes,
+        return { hostname => $hostname, sni => $sni, results => \%results, notes => $notes,
                  pqc => $pqc ? { domain => $hostname, overallScore => undef, grade => 'N/A',
                                  verdict => 'Unreachable', error => $notes } : undef };
     }
@@ -767,7 +786,7 @@ sub scan_host {
             $results{$ver}   = "❌";
             next;
         }
-        my ($ok, $r) = probe_version($hostname, $ver);
+        my ($ok, $r) = probe_version($hostname, $ver, $sni);
         $supported{$ver} = $ok;
         $results{$ver}   = $ok ? "✅" : "❌";
         $silent++ if $r->{kind} eq "timeout" && $ver =~ /^TLSv1_[23]$/;
@@ -775,25 +794,25 @@ sub scan_host {
     }
     if ($silent >= 2) {
         $notes .= ($notes ? "; " : "") . "no TLS response, remaining probes skipped";
-        return { hostname => $hostname, results => \%results, notes => $notes,
+        return { hostname => $hostname, sni => $sni, results => \%results, notes => $notes,
                  pqc => $pqc ? { domain => $hostname, overallScore => undef, grade => "N/A", verdict => "No TLS response", error => $notes } : undef };
     }
-    return { hostname => $hostname, results => \%results, notes => $notes, pqc => undef } unless $pqc;
+    return { hostname => $hostname, sni => $sni, results => \%results, notes => $notes, pqc => undef } unless $pqc;
 
-    my $pr = probe_pq($hostname);
+    my $pr = probe_pq($hostname, $sni);
     if ($pr->{error}) {
         # Fall back to what the version probes learned.
         $pr->{tls_version} //= $supported{TLSv1_3} ? 'TLSv1.3' : $supported{TLSv1_2} ? 'TLSv1.2' : undef;
         $notes .= ($notes ? '; ' : '') . "PQ probe: $pr->{error}";
         if ($supported{TLSv1_3}) {              # key exchange unobserved: do not score it as classical
-            return { hostname => $hostname, results => \%results, notes => $notes,
+            return { hostname => $hostname, sni => $sni, results => \%results, notes => $notes,
                      pqc => { domain => $hostname, overallScore => undef, grade => "N/A",
                               verdict => "PQ probe failed", error => "PQ probe: $pr->{error}" } };
         }
     }
     $notes .= ($notes ? '; ' : '') . 'PQ ClientHello rejected (large-hello intolerance?)' if $pr->{pq_hello_failed} && !$pr->{error};
     $pr->{versions} = \%supported;
-    $pr->{rsa_kex}  = $supported{TLSv1_2} ? probe_rsa_kex($hostname) : 0;
+    $pr->{rsa_kex}  = $supported{TLSv1_2} ? probe_rsa_kex($hostname, $sni) : 0;
     $pr->{fs}       = (($pr->{tls_version} // '') eq 'TLSv1.3'
                        || (defined $pr->{cipher} && cipher_name($pr->{cipher}) =~ /^TLS_(?:ECDHE|DHE)_/)) ? 1 : 0;
 
@@ -801,7 +820,7 @@ sub scan_host {
     eval {
         local $SIG{ALRM} = sub { die "timeout\n" };
         alarm(20);
-        my $f = fetch_chain($hostname);
+        my $f = fetch_chain($hostname, $sni);
         alarm(0);
         $cs = { %$f, chain => build_chain(@{ $f->{certs} }) };
         $notes .= ($notes ? '; ' : '') . $f->{error} if $f->{error};
@@ -809,7 +828,7 @@ sub scan_host {
     };
     if ($@) { my $e = $@; chomp $e; alarm(0); $notes .= ($notes ? '; ' : '') . "cert chain: $e"; $cs->{error} = $e }
 
-    return { hostname => $hostname, results => \%results, notes => $notes,
+    return { hostname => $hostname, sni => $sni, results => \%results, notes => $notes,
              pqc => score_host($hostname, $pr, $cs, time) };
 }
 
@@ -824,8 +843,9 @@ sub bytes_of { my $s = shift // ''; utf8::encode($s) if utf8::is_utf8($s); retur
 sub print_detail {
     my ($r) = @_;
     my $p = $r->{pqc};
-    if (!defined $p->{overallScore}) { print "\n$r->{hostname}: $p->{error}\n"; return }
-    printf "\n=== %s - PQC readiness: %d/100 (%s) ===\n%s\n", $r->{hostname}, $p->{overallScore}, $p->{grade}, $p->{verdict};
+    my $sn = ($r->{sni} // $r->{hostname}) ne $r->{hostname} ? " (SNI: $r->{sni})" : '';
+    if (!defined $p->{overallScore}) { print "\n$r->{hostname}$sn: $p->{error}\n"; return }
+    printf "\n=== %s%s - PQC readiness: %d/100 (%s) ===\n%s\n", $r->{hostname}, $sn, $p->{overallScore}, $p->{grade}, $p->{verdict};
     for my $sec (['Traffic encryption', $p->{traffic}], ['Certificates', $p->{certificates}]) {
         printf "\n%s  %d/%d  - %s\n", $sec->[0], $sec->[1]{score}, $sec->[1]{maxScore}, $sec->[1]{headline};
         printf "  %s %-28s %s\n", $ICON{ $_->{status} } // ' ', $_->{label}, bytes_of($_->{value}) for @{ $sec->[1]{checks} };
@@ -841,54 +861,72 @@ sub print_detail {
     print "\nNotes: $r->{notes}\n" if $r->{notes};
 }
 
+# One line of a --file list: "host" or "host,sni". Returns (host, sni) or () for an unusable line.
+# A line without a comma is returned untouched, exactly as before SNI overrides existed.
+sub parse_host_line {
+    my ($line) = @_;
+    return ($line) unless $line =~ /,/;
+    my ($host, $sni) = map { s/^\s+|\s+$//gr } split /,/, $line, 2;
+    return unless length $host;
+    return ($host, length $sni ? $sni : undef);
+}
+
 sub csv_field { my $f = shift // ''; return $f =~ /[",\n]/ ? '"' . ($f =~ s/"/""/gr) . '"' : $f }
 
 sub kex_text { my $p = shift->{pqc}; return '' unless $p && $p->{raw}; return $p->{raw}{keyExchangeGroup} // 'n/a' }
 
 sub main {
     local @ARGV = @_;
-    my ($csv, $file, $pqc, $json, $detail) = (0, '', 0, 0, 0);
-    GetOptions('csv' => \$csv, 'file=s' => \$file, 'pqc' => \$pqc, 'json' => \$json, 'detail' => \$detail) or return 2;
+    my ($csv, $file, $pqc, $json, $detail, $sni_opt) = (0, '', 0, 0, 0, undef);
+    GetOptions('csv' => \$csv, 'file=s' => \$file, 'pqc' => \$pqc, 'json' => \$json, 'detail' => \$detail,
+               'sni=s' => \$sni_opt) or return 2;
     $pqc = 1 if $json || $detail;
     die "Use either --csv or --json, not both\n" if $csv && $json;
     die "--detail prints text reports and cannot be combined with --csv or --json\n" if $detail && ($csv || $json);
 
-    my @hosts;
+    my @hosts;                                       # [host, per-line sni or undef]
     if ($file) {
         open my $fh, '<', $file or die "Cannot open file $file: $!\n";
         while (<$fh>) {
             chomp;
-            push @hosts, $_ if $_;
+            next unless $_;
+            my @h = parse_host_line($_) or next;
+            push @hosts, [@h];
         }
         close $fh;
     } else {
-        my $hostname = shift @ARGV or die "Usage: $0 [--pqc] [--detail] [--csv|--json] [--file <file>] <hostname>\n";
-        @hosts = ($hostname);
+        my $hostname = shift @ARGV or die "Usage: $0 [--pqc] [--detail] [--csv|--json] [--sni <name>] [--file <file>] <hostname>\n";
+        @hosts = ([$hostname]);
     }
 
-    my @host_results = map { scan_host($_, $pqc) } @hosts;
+    # A per-line SNI overrides --sni.
+    my @host_results = map { scan_host($_->[0], $pqc, $_->[1] // $sni_opt) } @hosts;
+    my $show_sni = grep { ($_->{sni} // $_->{hostname}) ne $_->{hostname} } @host_results;
 
     if ($json) {
         my $enc = JSON::PP->new->ascii->canonical->pretty;
         my @out = map { $_->{pqc} } @host_results;
-        for my $i (0 .. $#out) { $out[$i]{notes} = $host_results[$i]{notes} if $host_results[$i]{notes} }
+        for my $i (0 .. $#out) {
+            $out[$i]{notes} = $host_results[$i]{notes} if $host_results[$i]{notes};
+            $out[$i]{sni}   = $host_results[$i]{sni}   if $host_results[$i]{sni} ne $host_results[$i]{hostname};
+        }
         print $enc->encode(@out == 1 && !$file ? $out[0] : \@out);
         return 0;
     }
 
-    my @cols = (['Hostname', 30], ['TLSv1.0', 10], ['TLSv1.1', 10], ['TLSv1.2', 10], ['TLSv1.3', 10]);
+    my @cols = (['Hostname', 30], ($show_sni ? (['SNI', 20]) : ()), ['TLSv1.0', 10], ['TLSv1.1', 10], ['TLSv1.2', 10], ['TLSv1.3', 10]);
     push @cols, (['KeyExchange', 20], ['Score', 5], ['Grade', 5], ['Verdict', 45]) if $pqc;
     push @cols, ['Notes', 20];
     my @cells = map {
         my $r = $_;
         my $p = $r->{pqc};
-        [ $r->{hostname}, @{ $r->{results} }{@VERSIONS},
+        [ $r->{hostname}, ($show_sni ? ($r->{sni} ne $r->{hostname} ? $r->{sni} : '') : ()), @{ $r->{results} }{@VERSIONS},
           ($pqc ? (kex_text($r), $p->{overallScore} // 'n/a', $p->{grade} // 'N/A', $p->{verdict} // '') : ()),
           $r->{notes} ];
     } @host_results;
 
     if ($csv) {
-        print join(',', 'Hostname', 'TLSv1.0', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3',
+        print join(',', 'Hostname', ($show_sni ? ('SNI') : ()), 'TLSv1.0', 'TLSv1.1', 'TLSv1.2', 'TLSv1.3',
                         ($pqc ? ('KeyExchange', 'Score', 'Grade', 'Verdict') : ()), 'Notes'), "\n";
         print join(',', map { csv_field($_) } @$_), "\n" for @cells;
     } else {

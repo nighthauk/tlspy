@@ -25,6 +25,8 @@ A Perl-based script to test which TLS versions are supported by remote hosts. TL
 |--------------|---------|
 | Check TLS versions on one host | `./tlspy.pl example.com` |
 | Check TLS versions on many hosts | `./tlspy.pl --file hosts.txt` |
+| Scan an origin but present a different server name (SNI) | `./tlspy.pl --sni www.example.com example.com` |
+| Scan a list where some hosts need their own SNI (`host,sni` lines) | `./tlspy.pl --file hosts_sni.txt` |
 | Export TLS versions to CSV | `./tlspy.pl --file hosts.txt --csv > results.csv` |
 | Check PQC readiness of one host (score + detailed report) | `./tlspy.pl --pqc example.com` |
 | Check PQC readiness of many hosts (one scored row each) | `./tlspy.pl --pqc --file hosts.txt` |
@@ -60,19 +62,68 @@ Export results to CSV format:
 ./tlspy.pl --file hosts.txt --csv > results.csv
 ```
 
+### SNI Override (`--sni`)
+
+By default tlspy sends the hostname you give it as the TLS server name (SNI). To scan an origin or load balancer by
+address or name while presenting a different site name, override it:
+
+```bash
+./tlspy.pl --sni www.example.com example.com          # connect to example.com, ask for www.example.com
+./tlspy.pl --pqc --sni www.example.com example.com    # same, with the PQC scan
+```
+
+The override is used for every probe (TLS 1.0-1.3, the PQ key-exchange probe, the static-RSA probe and the certificate
+fetch). Because the name is now one you chose rather than the one you connected to, tlspy also checks that the leaf
+certificate is valid for it. A certificate that does not cover the name fails the **Hostname match** check, loses the
+certificate points and gets a recommendation. (Without `--sni`, names are not checked, as before.)
+
+In a `--file` list, add an SNI per line as `host,sni`. A per-line value beats `--sni`; lines without one use `--sni`
+if given, or the host itself:
+
+```
+example.com,www.example.com
+example.net
+example.org,www.example.org
+```
+
+```
+Hostname                       | SNI                  | TLSv1.0    | TLSv1.1    | TLSv1.2    | TLSv1.3    | Notes
+-------------------------------+----------------------+------------+------------+------------+------------+---------------------
+example.com                    | www.example.com      | ✅         | ✅         | ✅         | ✅         |
+example.net                    |                      | ✅         | ✅         | ✅         | ✅         |
+example.org                    | www.example.org      | ✅         | ✅         | ✅         | ✅         |
+```
+
+The table and CSV get an `SNI` column right after `Hostname`, and the detailed report shows `(SNI: name)` in its
+heading. The column only appears when at least one host used an SNI different from its hostname, so output is
+unchanged when you don't use the feature (a CSV parser should expect the extra column in those runs). JSON output adds
+an `"sni"` field to the hosts where it differs.
+
+```csv
+Hostname,SNI,TLSv1.0,TLSv1.1,TLSv1.2,TLSv1.3,Notes
+example.com,www.example.com,✅,✅,✅,✅,
+example.net,,✅,✅,✅,✅,
+example.org,www.example.org,✅,✅,✅,✅,
+```
+
+Notes:
+- A server that does not know the SNI name may refuse the handshake (for example a TLS `handshake_failure` alert, or serve a default certificate). tlspy reports what it sees, so every version can show ❌ for a name the server rejects.
+- The SNI is only sent when it is a hostname; IP literals are never sent as SNI.
+
 ### Command-Line Options
 
 | Option | Description |
 |--------|-------------|
 | `--file <path>` | Path to a file containing hostnames (one per line) |
 | `--csv` | Output results in CSV format instead of formatted table |
+| `--sni <name>` | Connect to the given host but send `<name>` as the SNI in every probe, and check the certificate is valid for `<name>`. In a `--file` list a per-line SNI overrides it |
 | `--pqc` | Add the post-quantum readiness scan (key exchange, certificate chain, score/grade). A single host also prints a detailed report |
 | `--detail` | Print the full text report for every host after the table (implies `--pqc`). A single host always gets it. Cannot be combined with `--csv` or `--json` |
 | `--json` | Emit the full PQC report as JSON (implies `--pqc`; an array when `--file` is used). Cannot be combined with `--csv` |
 
 ## Input File Format
 
-The input file should be a basic text format and contain one hostname per line, nothing fancy.
+The input file should be a basic text format and contain one hostname per line, nothing fancy. To override the SNI for a host, add it after a comma (`host,sni`); see [SNI Override](#sni-override---sni).
 
 Example `hosts.txt`:
 ```
